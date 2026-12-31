@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use chrono::{Local, NaiveDate};
+use chrono::{Duration, Local, NaiveDate, NaiveDateTime};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::models::{
-    DashboardSummary, Exam, ExamInput, ReminderItem, StudyBlock, StudyPlan, Subject, SubjectInput,
-    Topic, TopicInput,
+    DashboardSummary, Exam, ExamInput, ReminderItem, StudyBlock, StudyPlan, StudySession, StudyStats,
+    Subject, SubjectInput, SubjectStudyStat, TimerSettings, TimerSnapshot, Topic, TopicInput,
 };
 use crate::plan::{self, TopicLoad};
+use crate::timer;
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -80,11 +81,55 @@ fn init(conn: &Connection) -> DbResult<()> {
             done INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS study_sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+            topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT,
+            duration_seconds INTEGER NOT NULL DEFAULT 0,
+            focus_minutes INTEGER NOT NULL,
+            break_minutes INTEGER NOT NULL,
+            paused_seconds INTEGER NOT NULL DEFAULT 0,
+            paused_at TEXT,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS timer_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            phase TEXT NOT NULL,
+            status TEXT NOT NULL,
+            session_id INTEGER REFERENCES study_sessions(id) ON DELETE SET NULL,
+            subject_id INTEGER REFERENCES subjects(id) ON DELETE SET NULL,
+            topic_id INTEGER REFERENCES topics(id) ON DELETE SET NULL,
+            phase_started_at TEXT,
+            phase_paused_at TEXT,
+            phase_paused_seconds INTEGER NOT NULL DEFAULT 0,
+            focus_minutes INTEGER NOT NULL,
+            break_minutes INTEGER NOT NULL
+        );
         ",
     )
     .map_err(to_string)?;
     conn.execute(
         "INSERT OR IGNORE INTO settings (key, value) VALUES ('daily_study_hours', '3')",
+        [],
+    )
+    .map_err(to_string)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('focus_minutes', '25')",
+        [],
+    )
+    .map_err(to_string)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('break_minutes', '5')",
+        [],
+    )
+    .map_err(to_string)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO timer_state
+         (id, phase, status, phase_paused_seconds, focus_minutes, break_minutes)
+         VALUES (1, 'idle', 'idle', 0, 25, 5)",
         [],
     )
     .map_err(to_string)?;
@@ -512,6 +557,467 @@ pub fn set_study_block_done(conn: &Connection, id: i64, done: bool) -> DbResult<
         return Err("Blok plana nije pronađen.".into());
     }
     get_study_block(conn, id)
+}
+
+pub fn timer_settings(conn: &Connection) -> DbResult<TimerSettings> {
+    Ok(TimerSettings {
+        focus_minutes: setting_i64(conn, "focus_minutes", 25)?,
+        break_minutes: setting_i64(conn, "break_minutes", 5)?,
+    })
+}
+
+pub fn set_timer_settings(conn: &Connection, settings: TimerSettings) -> DbResult<TimerSettings> {
+    if settings.focus_minutes < 1 || settings.focus_minutes > 180 {
+        return Err("Fokus mora biti između 1 i 180 minuta.".into());
+    }
+    if settings.break_minutes < 1 || settings.break_minutes > 60 {
+        return Err("Pauza mora biti između 1 i 60 minuta.".into());
+    }
+    set_setting(conn, "focus_minutes", &settings.focus_minutes.to_string())?;
+    set_setting(conn, "break_minutes", &settings.break_minutes.to_string())?;
+    timer_settings(conn)
+}
+
+pub fn get_timer_snapshot(conn: &Connection) -> DbResult<TimerSnapshot> {
+    sync_timer(conn)?;
+    read_timer_snapshot(conn)
+}
+
+pub fn start_focus_session(
+    conn: &Connection,
+    subject_id: i64,
+    topic_id: i64,
+) -> DbResult<TimerSnapshot> {
+    sync_timer(conn)?;
+    let current = read_timer_snapshot(conn)?;
+    if current.phase != "idle" {
+        return Err("Tajmer je već pokrenut.".into());
+    }
+    ensure_subject(conn, subject_id)?;
+    let topic_subject = topic_subject_id(conn, topic_id)?;
+    if topic_subject != subject_id {
+        return Err("Tema ne pripada izabranom predmetu.".into());
+    }
+    let settings = timer_settings(conn)?;
+    let now = now_stamp();
+    conn.execute(
+        "INSERT INTO study_sessions
+         (subject_id, topic_id, started_at, duration_seconds, focus_minutes, break_minutes,
+          paused_seconds, status, created_at)
+         VALUES (?1, ?2, ?3, 0, ?4, ?5, 0, 'running', ?3)",
+        params![
+            subject_id,
+            topic_id,
+            now,
+            settings.focus_minutes,
+            settings.break_minutes
+        ],
+    )
+    .map_err(to_string)?;
+    let session_id = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE timer_state
+         SET phase = 'focus', status = 'running', session_id = ?1, subject_id = ?2, topic_id = ?3,
+             phase_started_at = ?4, phase_paused_at = NULL, phase_paused_seconds = 0,
+             focus_minutes = ?5, break_minutes = ?6
+         WHERE id = 1",
+        params![
+            session_id,
+            subject_id,
+            topic_id,
+            now,
+            settings.focus_minutes,
+            settings.break_minutes
+        ],
+    )
+    .map_err(to_string)?;
+    read_timer_snapshot(conn)
+}
+
+pub fn pause_timer(conn: &Connection) -> DbResult<TimerSnapshot> {
+    sync_timer(conn)?;
+    let current = read_timer_snapshot(conn)?;
+    if current.status != "running" {
+        return Err("Tajmer nije pokrenut.".into());
+    }
+    let now = now_stamp();
+    conn.execute(
+        "UPDATE timer_state SET status = 'paused', phase_paused_at = ?1 WHERE id = 1",
+        params![now],
+    )
+    .map_err(to_string)?;
+    if let Some(session_id) = current.session_id {
+        conn.execute(
+            "UPDATE study_sessions SET status = 'paused', paused_at = ?1 WHERE id = ?2",
+            params![now, session_id],
+        )
+        .map_err(to_string)?;
+    }
+    read_timer_snapshot(conn)
+}
+
+pub fn resume_timer(conn: &Connection) -> DbResult<TimerSnapshot> {
+    sync_timer(conn)?;
+    let state = load_timer_state(conn)?;
+    if state.status != "paused" {
+        return Err("Tajmer nije pauziran.".into());
+    }
+    let paused_at = state
+        .phase_paused_at
+        .as_deref()
+        .ok_or_else(|| "Nedostaje vreme pauze.".to_string())?;
+    let paused_for = (now_datetime()? - parse_stamp(paused_at)?).num_seconds().max(0);
+    let paused_seconds = state.phase_paused_seconds + paused_for;
+    conn.execute(
+        "UPDATE timer_state
+         SET status = 'running', phase_paused_at = NULL, phase_paused_seconds = ?1
+         WHERE id = 1",
+        params![paused_seconds],
+    )
+    .map_err(to_string)?;
+    if let Some(session_id) = state.session_id {
+        conn.execute(
+            "UPDATE study_sessions
+             SET status = 'running', paused_at = NULL, paused_seconds = ?1
+             WHERE id = ?2",
+            params![paused_seconds, session_id],
+        )
+        .map_err(to_string)?;
+    }
+    read_timer_snapshot(conn)
+}
+
+pub fn stop_timer(conn: &Connection) -> DbResult<TimerSnapshot> {
+    sync_timer(conn)?;
+    let state = load_timer_state(conn)?;
+    if state.phase == "idle" {
+        return Err("Tajmer nije pokrenut.".into());
+    }
+    if state.phase == "focus" {
+        finish_focus_session(conn, &state, false)?;
+    }
+    reset_timer_state(conn)?;
+    read_timer_snapshot(conn)
+}
+
+pub fn study_stats(conn: &Connection) -> DbResult<StudyStats> {
+    sync_timer(conn)?;
+    let today = today_iso();
+    let week_start = (Local::now().date_naive() - Duration::days(6))
+        .format("%Y-%m-%d")
+        .to_string();
+    let today_focus_seconds = sum_focus_since(conn, &today)?;
+    let week_focus_seconds = sum_focus_since(conn, &week_start)?;
+    let session_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM study_sessions WHERE status = 'completed'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(to_string)?;
+
+    let mut subject_stmt = conn
+        .prepare(
+            "SELECT s.id, s.name, COALESCE(SUM(ss.duration_seconds), 0), COUNT(ss.id)
+             FROM subjects s
+             LEFT JOIN study_sessions ss
+               ON ss.subject_id = s.id AND ss.status = 'completed'
+             GROUP BY s.id, s.name
+             HAVING COUNT(ss.id) > 0
+             ORDER BY SUM(ss.duration_seconds) DESC, s.name",
+        )
+        .map_err(to_string)?;
+    let by_subject = subject_stmt
+        .query_map([], |row| {
+            Ok(SubjectStudyStat {
+                subject_id: row.get(0)?,
+                subject_name: row.get(1)?,
+                focus_seconds: row.get(2)?,
+                session_count: row.get(3)?,
+            })
+        })
+        .map_err(to_string)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(to_string)?;
+
+    Ok(StudyStats {
+        today_focus_seconds,
+        week_focus_seconds,
+        session_count,
+        by_subject,
+        recent_sessions: list_recent_sessions(conn)?,
+    })
+}
+
+fn sync_timer(conn: &Connection) -> DbResult<()> {
+    let state = load_timer_state(conn)?;
+    if state.phase == "idle" || state.status == "paused" {
+        return Ok(());
+    }
+    let started = parse_stamp(
+        state
+            .phase_started_at
+            .as_deref()
+            .ok_or_else(|| "Nedostaje početak tajmera.".to_string())?,
+    )?;
+    let elapsed = timer::elapsed_seconds(started, now_datetime()?, state.phase_paused_seconds, None);
+    if state.phase == "focus" && elapsed >= state.focus_minutes * 60 {
+        let focus_end = timer::planned_end(started, state.phase_paused_seconds, state.focus_minutes);
+        finish_focus_session(conn, &state, true)?;
+        start_break_phase(conn, &format_stamp(focus_end))?;
+        return sync_timer(conn);
+    }
+    if state.phase == "break" && elapsed >= state.break_minutes * 60 {
+        reset_timer_state(conn)?;
+    }
+    Ok(())
+}
+
+fn finish_focus_session(conn: &Connection, state: &TimerState, planned_complete: bool) -> DbResult<()> {
+    let Some(session_id) = state.session_id else {
+        return Ok(());
+    };
+    let started = parse_stamp(
+        state
+            .phase_started_at
+            .as_deref()
+            .ok_or_else(|| "Nedostaje početak sesije.".to_string())?,
+    )?;
+    let paused_at = state
+        .phase_paused_at
+        .as_deref()
+        .map(parse_stamp)
+        .transpose()?;
+    let elapsed = timer::elapsed_seconds(
+        started,
+        now_datetime()?,
+        state.phase_paused_seconds,
+        paused_at,
+    );
+    let duration = if planned_complete {
+        state.focus_minutes * 60
+    } else {
+        timer::capped_duration(state.focus_minutes, elapsed)
+    };
+    let ended_at = if planned_complete {
+        format_stamp(timer::planned_end(
+            started,
+            state.phase_paused_seconds,
+            state.focus_minutes,
+        ))
+    } else {
+        now_stamp()
+    };
+    if duration <= 0 {
+        conn.execute(
+            "UPDATE study_sessions SET status = 'cancelled', ended_at = ?1, duration_seconds = 0 WHERE id = ?2",
+            params![ended_at, session_id],
+        )
+        .map_err(to_string)?;
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE study_sessions
+         SET status = 'completed', ended_at = ?1, duration_seconds = ?2, paused_at = NULL
+         WHERE id = ?3",
+        params![ended_at, duration, session_id],
+    )
+    .map_err(to_string)?;
+    Ok(())
+}
+
+fn start_break_phase(conn: &Connection, started_at: &str) -> DbResult<()> {
+    conn.execute(
+        "UPDATE timer_state
+         SET phase = 'break', status = 'running', session_id = NULL,
+             phase_started_at = ?1, phase_paused_at = NULL, phase_paused_seconds = 0
+         WHERE id = 1",
+        params![started_at],
+    )
+    .map_err(to_string)?;
+    Ok(())
+}
+
+fn reset_timer_state(conn: &Connection) -> DbResult<()> {
+    conn.execute(
+        "UPDATE timer_state
+         SET phase = 'idle', status = 'idle', session_id = NULL, subject_id = NULL, topic_id = NULL,
+             phase_started_at = NULL, phase_paused_at = NULL, phase_paused_seconds = 0
+         WHERE id = 1",
+        [],
+    )
+    .map_err(to_string)?;
+    Ok(())
+}
+
+fn read_timer_snapshot(conn: &Connection) -> DbResult<TimerSnapshot> {
+    let state = load_timer_state(conn)?;
+    if state.phase == "idle" {
+        let settings = timer_settings(conn)?;
+        return Ok(TimerSnapshot {
+            phase: "idle".into(),
+            status: "idle".into(),
+            subject_id: None,
+            topic_id: None,
+            focus_minutes: settings.focus_minutes,
+            break_minutes: settings.break_minutes,
+            elapsed_seconds: 0,
+            remaining_seconds: settings.focus_minutes * 60,
+            session_id: None,
+        });
+    }
+    let started = parse_stamp(
+        state
+            .phase_started_at
+            .as_deref()
+            .ok_or_else(|| "Nedostaje početak tajmera.".to_string())?,
+    )?;
+    let paused_at = state
+        .phase_paused_at
+        .as_deref()
+        .map(parse_stamp)
+        .transpose()?;
+    let elapsed = timer::elapsed_seconds(
+        started,
+        now_datetime()?,
+        state.phase_paused_seconds,
+        paused_at,
+    );
+    let planned = if state.phase == "break" {
+        state.break_minutes
+    } else {
+        state.focus_minutes
+    };
+    Ok(TimerSnapshot {
+        phase: state.phase,
+        status: state.status,
+        subject_id: state.subject_id,
+        topic_id: state.topic_id,
+        focus_minutes: state.focus_minutes,
+        break_minutes: state.break_minutes,
+        elapsed_seconds: elapsed,
+        remaining_seconds: timer::remaining_seconds(planned, elapsed),
+        session_id: state.session_id,
+    })
+}
+
+struct TimerState {
+    phase: String,
+    status: String,
+    session_id: Option<i64>,
+    subject_id: Option<i64>,
+    topic_id: Option<i64>,
+    phase_started_at: Option<String>,
+    phase_paused_at: Option<String>,
+    phase_paused_seconds: i64,
+    focus_minutes: i64,
+    break_minutes: i64,
+}
+
+fn load_timer_state(conn: &Connection) -> DbResult<TimerState> {
+    conn.query_row(
+        "SELECT phase, status, session_id, subject_id, topic_id, phase_started_at, phase_paused_at,
+                phase_paused_seconds, focus_minutes, break_minutes
+         FROM timer_state WHERE id = 1",
+        [],
+        |row| {
+            Ok(TimerState {
+                phase: row.get(0)?,
+                status: row.get(1)?,
+                session_id: row.get(2)?,
+                subject_id: row.get(3)?,
+                topic_id: row.get(4)?,
+                phase_started_at: row.get(5)?,
+                phase_paused_at: row.get(6)?,
+                phase_paused_seconds: row.get(7)?,
+                focus_minutes: row.get(8)?,
+                break_minutes: row.get(9)?,
+            })
+        },
+    )
+    .map_err(to_string)
+}
+
+fn list_recent_sessions(conn: &Connection) -> DbResult<Vec<StudySession>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT ss.id, ss.subject_id, s.name, ss.topic_id, t.title, ss.started_at, ss.ended_at,
+                    ss.duration_seconds, ss.focus_minutes, ss.break_minutes, ss.status
+             FROM study_sessions ss
+             JOIN subjects s ON s.id = ss.subject_id
+             LEFT JOIN topics t ON t.id = ss.topic_id
+             WHERE ss.status = 'completed'
+             ORDER BY ss.started_at DESC
+             LIMIT 8",
+        )
+        .map_err(to_string)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(StudySession {
+                id: row.get(0)?,
+                subject_id: row.get(1)?,
+                subject_name: row.get(2)?,
+                topic_id: row.get(3)?,
+                topic_title: row.get(4)?,
+                started_at: row.get(5)?,
+                ended_at: row.get(6)?,
+                duration_seconds: row.get(7)?,
+                focus_minutes: row.get(8)?,
+                break_minutes: row.get(9)?,
+                status: row.get(10)?,
+            })
+        })
+        .map_err(to_string)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(to_string)?;
+    Ok(rows)
+}
+
+fn sum_focus_since(conn: &Connection, day: &str) -> DbResult<i64> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(duration_seconds), 0) FROM study_sessions
+         WHERE status = 'completed' AND substr(started_at, 1, 10) >= ?1",
+        params![day],
+        |row| row.get(0),
+    )
+    .map_err(to_string)
+}
+
+fn setting_i64(conn: &Connection, key: &str, fallback: i64) -> DbResult<i64> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(to_string)?;
+    Ok(value
+        .and_then(|item| item.parse::<i64>().ok())
+        .unwrap_or(fallback))
+}
+
+fn set_setting(conn: &Connection, key: &str, value: &str) -> DbResult<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )
+    .map_err(to_string)?;
+    Ok(())
+}
+
+fn parse_stamp(value: &str) -> DbResult<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S")
+        .map_err(|_| "Vreme sesije nije ispravno.".into())
+}
+
+fn now_datetime() -> DbResult<NaiveDateTime> {
+    parse_stamp(&now_stamp())
+}
+
+fn format_stamp(value: NaiveDateTime) -> String {
+    value.format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
 pub fn topic_subject_id(conn: &Connection, topic_id: i64) -> DbResult<i64> {
@@ -1023,5 +1529,134 @@ mod tests {
         let second_plan = get_study_plan(&conn, subject.id).unwrap();
         let second_last_day = second_plan.blocks.last().unwrap().day.clone();
         assert_ne!(first_last_day, second_last_day);
+    }
+
+    fn sample_topic(subject_id: i64) -> TopicInput {
+        TopicInput {
+            subject_id,
+            title: "Limes".into(),
+            estimated_hours: 2.0,
+            status: "u_toku".into(),
+        }
+    }
+
+    fn backdate_running_timer(conn: &Connection, minutes: i64) {
+        let past = (Local::now() - Duration::minutes(minutes))
+            .format("%Y-%m-%dT%H:%M:%S")
+            .to_string();
+        conn.execute(
+            "UPDATE timer_state SET phase_started_at = ?1 WHERE id = 1",
+            params![past],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE study_sessions SET started_at = ?1 WHERE status IN ('running', 'paused')",
+            params![past],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn running_session_survives_reopen() {
+        let dir = std::env::temp_dir().join(format!(
+            "semestar-timer-{}-{}",
+            std::process::id(),
+            Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("semestar.db");
+
+        let session_id;
+        {
+            let conn = open(&path).unwrap();
+            let subject = create_subject(&conn, sample_subject()).unwrap();
+            let topic = create_topic(&conn, sample_topic(subject.id)).unwrap();
+            let snapshot = start_focus_session(&conn, subject.id, topic.id).unwrap();
+            session_id = snapshot.session_id.unwrap();
+            assert_eq!(snapshot.phase, "focus");
+            assert_eq!(snapshot.status, "running");
+        }
+
+        let conn = open(&path).unwrap();
+        let snapshot = get_timer_snapshot(&conn).unwrap();
+        assert_eq!(snapshot.phase, "focus");
+        assert_eq!(snapshot.status, "running");
+        assert_eq!(snapshot.session_id, Some(session_id));
+        assert!(snapshot.elapsed_seconds >= 0);
+        assert!(snapshot.remaining_seconds <= 25 * 60);
+
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downtime_completes_focus_and_break_from_the_clock() {
+        let conn = open_in_memory().unwrap();
+        let subject = create_subject(&conn, sample_subject()).unwrap();
+        let topic = create_topic(&conn, sample_topic(subject.id)).unwrap();
+        start_focus_session(&conn, subject.id, topic.id).unwrap();
+        backdate_running_timer(&conn, 40);
+
+        let snapshot = get_timer_snapshot(&conn).unwrap();
+        assert_eq!(snapshot.phase, "idle");
+        assert_eq!(snapshot.status, "idle");
+
+        let stats = study_stats(&conn).unwrap();
+        assert_eq!(stats.session_count, 1);
+        assert_eq!(stats.recent_sessions[0].duration_seconds, 25 * 60);
+        assert_eq!(stats.today_focus_seconds, 25 * 60);
+    }
+
+    #[test]
+    fn downtime_starts_break_from_planned_focus_end() {
+        let conn = open_in_memory().unwrap();
+        let subject = create_subject(&conn, sample_subject()).unwrap();
+        let topic = create_topic(&conn, sample_topic(subject.id)).unwrap();
+        start_focus_session(&conn, subject.id, topic.id).unwrap();
+        backdate_running_timer(&conn, 27);
+
+        let snapshot = get_timer_snapshot(&conn).unwrap();
+        assert_eq!(snapshot.phase, "break");
+        assert_eq!(snapshot.status, "running");
+        assert!(snapshot.elapsed_seconds >= 110);
+        assert!(snapshot.elapsed_seconds <= 130);
+        assert_eq!(study_stats(&conn).unwrap().recent_sessions[0].duration_seconds, 25 * 60);
+    }
+
+    #[test]
+    fn early_stop_records_elapsed_focus_time() {
+        let conn = open_in_memory().unwrap();
+        let subject = create_subject(&conn, sample_subject()).unwrap();
+        let topic = create_topic(&conn, sample_topic(subject.id)).unwrap();
+        start_focus_session(&conn, subject.id, topic.id).unwrap();
+        backdate_running_timer(&conn, 2);
+
+        let snapshot = stop_timer(&conn).unwrap();
+        assert_eq!(snapshot.phase, "idle");
+        let stats = study_stats(&conn).unwrap();
+        assert_eq!(stats.session_count, 1);
+        assert!(stats.recent_sessions[0].duration_seconds >= 110);
+        assert!(stats.recent_sessions[0].duration_seconds <= 130);
+    }
+
+    #[test]
+    fn paused_session_keeps_elapsed_time() {
+        let conn = open_in_memory().unwrap();
+        let subject = create_subject(&conn, sample_subject()).unwrap();
+        let topic = create_topic(&conn, sample_topic(subject.id)).unwrap();
+        start_focus_session(&conn, subject.id, topic.id).unwrap();
+        backdate_running_timer(&conn, 3);
+        let paused = pause_timer(&conn).unwrap();
+        assert_eq!(paused.status, "paused");
+        let elapsed = paused.elapsed_seconds;
+        assert!(elapsed >= 170);
+
+        let still_paused = get_timer_snapshot(&conn).unwrap();
+        assert_eq!(still_paused.status, "paused");
+        assert_eq!(still_paused.elapsed_seconds, elapsed);
+
+        let resumed = resume_timer(&conn).unwrap();
+        assert_eq!(resumed.status, "running");
+        assert!(resumed.elapsed_seconds >= elapsed);
     }
 }

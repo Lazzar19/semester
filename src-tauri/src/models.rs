@@ -111,3 +111,59 @@ pub struct ReminderItem {
     pub subject_name: String,
     pub days_until: i64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerSettings {
+    pub focus_minutes: i64,
+    pub break_minutes: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudySession {
+    pub id: i64,
+    pub subject_id: i64,
+    pub subject_name: String,
+    pub topic_id: Option<i64>,
+    pub topic_title: Option<String>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub duration_seconds: i64,
+    pub focus_minutes: i64,
+    pub break_minutes: i64,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerSnapshot {
+    pub phase: String,
+    pub status: String,
+    pub subject_id: Option<i64>,
+    pub topic_id: Option<i64>,
+    pub focus_minutes: i64,
+    pub break_minutes: i64,
+    pub elapsed_seconds: i64,
+    pub remaining_seconds: i64,
+    pub session_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubjectStudyStat {
+    pub subject_id: i64,
+    pub subject_name: String,
+    pub focus_seconds: i64,
+    pub session_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudyStats {
+    pub today_focus_seconds: i64,
+    pub week_focus_seconds: i64,
+    pub session_count: i64,
+    pub by_subject: Vec<SubjectStudyStat>,
+    pub recent_sessions: Vec<StudySession>,
+}
