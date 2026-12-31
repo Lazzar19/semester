@@ -67,7 +67,7 @@ export const appRoutes: AppRoute[] = [
     description: "Sesija vezana za predmet i temu.",
     emptyTitle: "Tajmer nije pokrenut",
     emptyDescription:
-      "Podrazumevano 25/5, uz izmenu trajanja. Trajanje će se računati iz sata, pa rad u pozadini neće kvariti merenje.",
+      "Podrazumevano 25/5, uz izmenu trajanja. Trajanje se računa iz sata, pa rad u pozadini i restart ne kvare merenje.",
     icon: Timer,
   },
   {

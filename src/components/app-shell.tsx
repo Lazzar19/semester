@@ -17,7 +17,8 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { Separator } from "@/components/ui/separator";
-import { isDesktopApp, listSubjects } from "@/lib/api";
+import { getTimerSnapshot, isDesktopApp, listSubjects } from "@/lib/api";
+import { timerPhaseLabel } from "@/lib/labels";
 import { appRoutes } from "@/lib/navigation";
 import { useUiStore } from "@/stores/ui-store";
 
@@ -31,6 +32,8 @@ export function AppShell() {
   const location = useLocation();
   const selectedSubjectId = useUiStore((state) => state.selectedSubjectId);
   const ollamaStatus = useUiStore((state) => state.ollamaStatus);
+  const timerSnapshot = useUiStore((state) => state.timerSnapshot);
+  const setTimerSnapshot = useUiStore((state) => state.setTimerSnapshot);
   const [selectedSubjectName, setSelectedSubjectName] = useState<string | null>(
     null,
   );
@@ -47,6 +50,15 @@ export function AppShell() {
       })
       .catch(() => setSelectedSubjectName(null));
   }, [selectedSubjectId, location.pathname]);
+
+  useEffect(() => {
+    if (!isDesktopApp()) return;
+    getTimerSnapshot()
+      .then(setTimerSnapshot)
+      .catch(() => {
+        // Timer status in the shell must not block navigation.
+      });
+  }, [location.pathname, setTimerSnapshot]);
 
   return (
     <SidebarProvider>
@@ -98,6 +110,13 @@ export function AppShell() {
         <SidebarFooter>
           <div className="rounded-lg px-2 py-1.5 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
             <p>{selectedSubjectName ?? "Nijedan predmet"}</p>
+            <p>
+              {timerSnapshot && timerSnapshot.phase !== "idle"
+                ? `${timerPhaseLabel[timerSnapshot.phase]}${
+                    timerSnapshot.status === "paused" ? " · pauzirano" : ""
+                  }`
+                : "Tajmer nije pokrenut"}
+            </p>
             <p>{ollamaLabel[ollamaStatus]}</p>
           </div>
         </SidebarFooter>
