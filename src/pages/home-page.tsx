@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { errorMessage, getDashboardSummary } from "@/lib/api";
 import { formatLongDate, relativeDayLabel } from "@/lib/dates";
-import { examKindLabel } from "@/lib/labels";
+import { examKindLabel, studyBlockKindLabel } from "@/lib/labels";
 import { routeByPath } from "@/lib/navigation";
 import type { DashboardSummary } from "@/lib/types";
 
@@ -33,7 +33,9 @@ export function HomePage() {
   }
 
   const hasData =
-    (summary?.subjectCount ?? 0) > 0 || (summary?.upcomingExams.length ?? 0) > 0;
+    (summary?.subjectCount ?? 0) > 0 ||
+    (summary?.upcomingExams.length ?? 0) > 0 ||
+    (summary?.todayBlocks.length ?? 0) > 0;
 
   return (
     <section className="flex flex-1 flex-col gap-6 p-6">
@@ -45,8 +47,11 @@ export function HomePage() {
             <Button variant="outline" asChild>
               <Link to="/predmeti">Predmeti</Link>
             </Button>
-            <Button asChild>
+            <Button variant="outline" asChild>
               <Link to="/kalendar">Kalendar</Link>
+            </Button>
+            <Button asChild>
+              <Link to="/plan">Plan</Link>
             </Button>
           </>
         }
@@ -88,10 +93,26 @@ export function HomePage() {
 
           <div className="flex flex-col gap-3 rounded-xl border p-4">
             <h2 className="text-sm font-medium">Današnji plan</h2>
-            <p className="text-sm leading-6 text-muted-foreground">
-              Plan učenja nastaje u sledećoj fazi, iz tema, datuma ispita i dnevnog
-              budžeta sati. Kalendar i predmeti već rade bez Ollame.
-            </p>
+            {summary.todayBlocks.length > 0 ? (
+              <ul className="flex flex-col gap-2">
+                {summary.todayBlocks.map((block) => (
+                  <li key={block.id} className="text-sm">
+                    <span className="font-medium">
+                      {block.topicTitle ?? studyBlockKindLabel[block.kind]}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {" "}
+                      · {block.subjectName} · {block.durationHours} h
+                      {block.done ? " · urađeno" : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-sm leading-6 text-muted-foreground">
+                Za danas nema blokova. Napravi plan učenja iz tema i datuma ispita.
+              </p>
+            )}
             <p className="text-sm text-muted-foreground">
               Predmeta: {summary.subjectCount} · Tema: {summary.topicCount}
             </p>

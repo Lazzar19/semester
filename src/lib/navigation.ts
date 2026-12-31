@@ -27,7 +27,7 @@ export const appRoutes: AppRoute[] = [
     description: "Najbliži rok i današnji plan.",
     emptyTitle: "Još nema pregleda",
     emptyDescription:
-      "Unesi predmet i rok. Ovde će stajati najbliži ispit, a današnji plan dolazi sa planom učenja.",
+      "Unesi predmet i rok. Ovde će stajati najbliži ispit i današnji plan učenja.",
     icon: House,
   },
   {
@@ -57,7 +57,7 @@ export const appRoutes: AppRoute[] = [
     description: "Raspored tema do ispita, bez AI-ja.",
     emptyTitle: "Plan još nije napravljen",
     emptyDescription:
-      "Plan će nastajati iz tema, datuma ispita i dnevnog budžeta sati. Model sme samo da objasni već izračunat plan.",
+      "Napravi plan iz tema, datuma ispita i dnevnog budžeta sati. Kad se rok promeni, plan se preračuna.",
     icon: ClipboardList,
   },
   {
