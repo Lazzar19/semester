@@ -2,6 +2,7 @@ import { EmptyScreen } from "@/components/empty-screen";
 import { routeByPath } from "@/lib/navigation";
 import { CalendarPage } from "@/pages/calendar-page";
 import { HomePage } from "@/pages/home-page";
+import { PlanPage } from "@/pages/plan-page";
 import { SubjectsPage } from "@/pages/subjects-page";
 
 type RoutePageProps = {
@@ -12,5 +13,6 @@ export function RoutePage({ path }: RoutePageProps) {
   if (path === "/") return <HomePage />;
   if (path === "/predmeti") return <SubjectsPage />;
   if (path === "/kalendar") return <CalendarPage />;
+  if (path === "/plan") return <PlanPage />;
   return <EmptyScreen route={routeByPath(path)} />;
 }
