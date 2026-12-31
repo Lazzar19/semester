@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import {
   Sidebar,
@@ -16,6 +17,7 @@ import {
   SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { Separator } from "@/components/ui/separator";
+import { isDesktopApp, listSubjects } from "@/lib/api";
 import { appRoutes } from "@/lib/navigation";
 import { useUiStore } from "@/stores/ui-store";
 
@@ -29,6 +31,22 @@ export function AppShell() {
   const location = useLocation();
   const selectedSubjectId = useUiStore((state) => state.selectedSubjectId);
   const ollamaStatus = useUiStore((state) => state.ollamaStatus);
+  const [selectedSubjectName, setSelectedSubjectName] = useState<string | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!isDesktopApp() || selectedSubjectId === null) {
+      setSelectedSubjectName(null);
+      return;
+    }
+    listSubjects()
+      .then((subjects) => {
+        const selected = subjects.find((subject) => subject.id === selectedSubjectId);
+        setSelectedSubjectName(selected?.name ?? null);
+      })
+      .catch(() => setSelectedSubjectName(null));
+  }, [selectedSubjectId, location.pathname]);
 
   return (
     <SidebarProvider>
@@ -79,7 +97,7 @@ export function AppShell() {
         </SidebarContent>
         <SidebarFooter>
           <div className="rounded-lg px-2 py-1.5 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden">
-            <p>{selectedSubjectId ? "Predmet izabran" : "Nijedan predmet"}</p>
+            <p>{selectedSubjectName ?? "Nijedan predmet"}</p>
             <p>{ollamaLabel[ollamaStatus]}</p>
           </div>
         </SidebarFooter>

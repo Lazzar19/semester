@@ -3,10 +3,10 @@ import { create } from "zustand";
 export type OllamaStatus = "unknown" | "offline" | "online";
 
 type UiState = {
-  selectedSubjectId: string | null;
+  selectedSubjectId: number | null;
   ollamaStatus: OllamaStatus;
   timerRunning: boolean;
-  setSelectedSubjectId: (id: string | null) => void;
+  setSelectedSubjectId: (id: number | null) => void;
 };
 
 export const useUiStore = create<UiState>((set) => ({
