@@ -1,5 +1,6 @@
 export type TopicStatus = "nije_poceto" | "u_toku" | "zavrseno";
 export type ExamKind = "ispit" | "kolokvijum" | "projekat" | "rok";
+export type StudyBlockKind = "ucenje" | "ponavljanje" | "simulacija";
 
 export type Subject = {
   id: number;
@@ -55,9 +56,31 @@ export type ExamInput = {
   reminderDays: number;
 };
 
+export type StudyBlock = {
+  id: number;
+  subjectId: number;
+  subjectName: string;
+  topicId: number | null;
+  topicTitle: string | null;
+  examId: number | null;
+  day: string;
+  durationHours: number;
+  kind: StudyBlockKind;
+  done: boolean;
+};
+
+export type StudyPlan = {
+  subjectId: number;
+  exam: Exam | null;
+  blocks: StudyBlock[];
+  warning: string | null;
+  dailyBudget: number;
+};
+
 export type DashboardSummary = {
   nearestExam: Exam | null;
   upcomingExams: Exam[];
+  todayBlocks: StudyBlock[];
   subjectCount: number;
   topicCount: number;
 };

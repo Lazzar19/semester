@@ -1,4 +1,4 @@
-import type { ExamKind, TopicStatus } from "@/lib/types";
+import type { ExamKind, StudyBlockKind, TopicStatus } from "@/lib/types";
 
 export const topicStatusLabel: Record<TopicStatus, string> = {
   nije_poceto: "Nije početo",
@@ -11,6 +11,12 @@ export const examKindLabel: Record<ExamKind, string> = {
   kolokvijum: "Kolokvijum",
   projekat: "Projekat",
   rok: "Rok",
+};
+
+export const studyBlockKindLabel: Record<StudyBlockKind, string> = {
+  ucenje: "Učenje",
+  ponavljanje: "Ponavljanje",
+  simulacija: "Simulacija",
 };
 
 export const topicStatuses = Object.keys(topicStatusLabel) as TopicStatus[];

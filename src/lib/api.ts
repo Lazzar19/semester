@@ -4,6 +4,8 @@ import type {
   Exam,
   ExamInput,
   ReminderItem,
+  StudyBlock,
+  StudyPlan,
   Subject,
   SubjectInput,
   Topic,
@@ -85,6 +87,26 @@ export function listDueReminders() {
 
 export function markRemindersSent(examIds: number[]) {
   return call<void>("mark_reminders_sent", { examIds });
+}
+
+export function getDailyBudget() {
+  return call<number>("get_daily_budget");
+}
+
+export function setDailyBudget(hours: number) {
+  return call<number>("set_daily_budget", { hours });
+}
+
+export function getStudyPlan(subjectId: number) {
+  return call<StudyPlan>("get_study_plan", { subjectId });
+}
+
+export function generateStudyPlan(subjectId: number) {
+  return call<StudyPlan>("generate_study_plan", { subjectId });
+}
+
+export function setStudyBlockDone(id: number, done: boolean) {
+  return call<StudyBlock>("set_study_block_done", { id, done });
 }
 
 export function errorMessage(error: unknown): string {
