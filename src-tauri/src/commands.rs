@@ -5,8 +5,8 @@ use tauri::State;
 
 use crate::db::{self, DbResult};
 use crate::models::{
-    DashboardSummary, Exam, ExamInput, ReminderItem, StudyBlock, StudyPlan, Subject, SubjectInput,
-    Topic, TopicInput,
+    DashboardSummary, Exam, ExamInput, ReminderItem, StudyBlock, StudyPlan, StudyStats, Subject,
+    SubjectInput, TimerSettings, TimerSnapshot, Topic, TopicInput,
 };
 
 pub struct AppState {
@@ -151,4 +151,48 @@ pub fn set_study_block_done(
     done: bool,
 ) -> DbResult<StudyBlock> {
     with_db(&state, |conn| db::set_study_block_done(conn, id, done))
+}
+
+#[tauri::command]
+pub fn get_timer_settings(state: State<AppState>) -> DbResult<TimerSettings> {
+    with_db(&state, db::timer_settings)
+}
+
+#[tauri::command]
+pub fn set_timer_settings(state: State<AppState>, settings: TimerSettings) -> DbResult<TimerSettings> {
+    with_db(&state, |conn| db::set_timer_settings(conn, settings))
+}
+
+#[tauri::command]
+pub fn get_timer_snapshot(state: State<AppState>) -> DbResult<TimerSnapshot> {
+    with_db(&state, db::get_timer_snapshot)
+}
+
+#[tauri::command]
+pub fn start_focus_session(
+    state: State<AppState>,
+    subject_id: i64,
+    topic_id: i64,
+) -> DbResult<TimerSnapshot> {
+    with_db(&state, |conn| db::start_focus_session(conn, subject_id, topic_id))
+}
+
+#[tauri::command]
+pub fn pause_timer(state: State<AppState>) -> DbResult<TimerSnapshot> {
+    with_db(&state, db::pause_timer)
+}
+
+#[tauri::command]
+pub fn resume_timer(state: State<AppState>) -> DbResult<TimerSnapshot> {
+    with_db(&state, db::resume_timer)
+}
+
+#[tauri::command]
+pub fn stop_timer(state: State<AppState>) -> DbResult<TimerSnapshot> {
+    with_db(&state, db::stop_timer)
+}
+
+#[tauri::command]
+pub fn study_stats(state: State<AppState>) -> DbResult<StudyStats> {
+    with_db(&state, db::study_stats)
 }
