@@ -25,3 +25,23 @@ export function relativeDayLabel(isoDate: string): string {
   if (days > 1) return `Za ${days} dana`;
   return `Pre ${Math.abs(days)} dana`;
 }
+
+export function formatClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+}
+
+export function formatStudyDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  if (hours > 0) return `${hours} h ${minutes} min`;
+  if (minutes > 0) return `${minutes} min`;
+  return `${safe} s`;
+}
+
+export function formatSessionStamp(stamp: string): string {
+  return format(parseISO(stamp), "d. MMM HH:mm", { locale: srLatn });
+}

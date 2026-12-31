@@ -6,8 +6,11 @@ import type {
   ReminderItem,
   StudyBlock,
   StudyPlan,
+  StudyStats,
   Subject,
   SubjectInput,
+  TimerSettings,
+  TimerSnapshot,
   Topic,
   TopicInput,
 } from "@/lib/types";
@@ -107,6 +110,38 @@ export function generateStudyPlan(subjectId: number) {
 
 export function setStudyBlockDone(id: number, done: boolean) {
   return call<StudyBlock>("set_study_block_done", { id, done });
+}
+
+export function getTimerSettings() {
+  return call<TimerSettings>("get_timer_settings");
+}
+
+export function setTimerSettings(settings: TimerSettings) {
+  return call<TimerSettings>("set_timer_settings", { settings });
+}
+
+export function getTimerSnapshot() {
+  return call<TimerSnapshot>("get_timer_snapshot");
+}
+
+export function startFocusSession(subjectId: number, topicId: number) {
+  return call<TimerSnapshot>("start_focus_session", { subjectId, topicId });
+}
+
+export function pauseTimer() {
+  return call<TimerSnapshot>("pause_timer");
+}
+
+export function resumeTimer() {
+  return call<TimerSnapshot>("resume_timer");
+}
+
+export function stopTimer() {
+  return call<TimerSnapshot>("stop_timer");
+}
+
+export function getStudyStats() {
+  return call<StudyStats>("study_stats");
 }
 
 export function errorMessage(error: unknown): string {

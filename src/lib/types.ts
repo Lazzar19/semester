@@ -93,3 +93,53 @@ export type ReminderItem = {
   subjectName: string;
   daysUntil: number;
 };
+
+export type TimerPhase = "idle" | "focus" | "break";
+export type TimerStatus = "idle" | "running" | "paused";
+export type SessionStatus = "running" | "paused" | "completed" | "cancelled";
+
+export type TimerSettings = {
+  focusMinutes: number;
+  breakMinutes: number;
+};
+
+export type TimerSnapshot = {
+  phase: TimerPhase;
+  status: TimerStatus;
+  subjectId: number | null;
+  topicId: number | null;
+  focusMinutes: number;
+  breakMinutes: number;
+  elapsedSeconds: number;
+  remainingSeconds: number;
+  sessionId: number | null;
+};
+
+export type StudySession = {
+  id: number;
+  subjectId: number;
+  subjectName: string;
+  topicId: number | null;
+  topicTitle: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  durationSeconds: number;
+  focusMinutes: number;
+  breakMinutes: number;
+  status: SessionStatus;
+};
+
+export type SubjectStudyStat = {
+  subjectId: number;
+  subjectName: string;
+  focusSeconds: number;
+  sessionCount: number;
+};
+
+export type StudyStats = {
+  todayFocusSeconds: number;
+  weekFocusSeconds: number;
+  sessionCount: number;
+  bySubject: SubjectStudyStat[];
+  recentSessions: StudySession[];
+};
