@@ -1,6 +1,7 @@
 mod commands;
 mod db;
 mod models;
+mod plan;
 
 use std::fs;
 use std::sync::Mutex;
@@ -37,7 +38,12 @@ pub fn run() {
             commands::delete_exam,
             commands::dashboard_summary,
             commands::list_due_reminders,
-            commands::mark_reminders_sent
+            commands::mark_reminders_sent,
+            commands::get_daily_budget,
+            commands::set_daily_budget,
+            commands::get_study_plan,
+            commands::generate_study_plan,
+            commands::set_study_block_done
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

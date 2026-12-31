@@ -1,11 +1,14 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{Local, NaiveDate};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::models::{
-    DashboardSummary, Exam, ExamInput, ReminderItem, Subject, SubjectInput, Topic, TopicInput,
+    DashboardSummary, Exam, ExamInput, ReminderItem, StudyBlock, StudyPlan, Subject, SubjectInput,
+    Topic, TopicInput,
 };
+use crate::plan::{self, TopicLoad};
 
 pub type DbResult<T> = Result<T, String>;
 
@@ -62,7 +65,27 @@ fn init(conn: &Connection) -> DbResult<()> {
             notified_on TEXT NOT NULL,
             PRIMARY KEY (exam_id, notified_on)
         );
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS study_blocks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+            topic_id INTEGER REFERENCES topics(id) ON DELETE CASCADE,
+            exam_id INTEGER REFERENCES exams(id) ON DELETE SET NULL,
+            day TEXT NOT NULL,
+            duration_hours REAL NOT NULL,
+            kind TEXT NOT NULL,
+            done INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
         ",
+    )
+    .map_err(to_string)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES ('daily_study_hours', '3')",
+        [],
     )
     .map_err(to_string)?;
     Ok(())
@@ -293,6 +316,7 @@ pub fn dashboard_summary(conn: &Connection) -> DbResult<DashboardSummary> {
     Ok(DashboardSummary {
         nearest_exam: upcoming.first().cloned(),
         upcoming_exams: upcoming.into_iter().take(6).collect(),
+        today_blocks: list_study_blocks_for_day(conn, &today)?,
         subject_count,
         topic_count,
     })
@@ -347,6 +371,301 @@ pub fn mark_reminders_sent(conn: &Connection, exam_ids: &[i64]) -> DbResult<()> 
         .map_err(to_string)?;
     }
     Ok(())
+}
+
+pub fn daily_budget(conn: &Connection) -> DbResult<f64> {
+    let value: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'daily_study_hours'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(to_string)?;
+    value
+        .parse::<f64>()
+        .map_err(|_| "Dnevni budžet sati nije ispravan.".into())
+}
+
+pub fn set_daily_budget(conn: &Connection, hours: f64) -> DbResult<f64> {
+    if hours < 0.5 || hours > 16.0 {
+        return Err("Dnevni budžet mora biti između 0.5 i 16 sati.".into());
+    }
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('daily_study_hours', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![hours.to_string()],
+    )
+    .map_err(to_string)?;
+    refresh_existing_plans(conn)?;
+    daily_budget(conn)
+}
+
+pub fn list_study_blocks(conn: &Connection, subject_id: Option<i64>) -> DbResult<Vec<StudyBlock>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT b.id, b.subject_id, s.name, b.topic_id, t.title, b.exam_id, b.day,
+                    b.duration_hours, b.kind, b.done
+             FROM study_blocks b
+             JOIN subjects s ON s.id = b.subject_id
+             LEFT JOIN topics t ON t.id = b.topic_id
+             WHERE (?1 IS NULL OR b.subject_id = ?1)
+             ORDER BY b.day, b.id",
+        )
+        .map_err(to_string)?;
+    let rows = stmt
+        .query_map(params![subject_id], study_block_from_row)
+        .map_err(to_string)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(to_string)?;
+    Ok(rows)
+}
+
+pub fn get_study_plan(conn: &Connection, subject_id: i64) -> DbResult<StudyPlan> {
+    ensure_subject(conn, subject_id)?;
+    let blocks = list_study_blocks(conn, Some(subject_id))?;
+    Ok(StudyPlan {
+        subject_id,
+        exam: nearest_exam_for_subject(conn, subject_id)?,
+        warning: leftover_warning(conn, subject_id, &blocks)?,
+        blocks,
+        daily_budget: daily_budget(conn)?,
+    })
+}
+
+pub fn generate_study_plan(conn: &Connection, subject_id: i64) -> DbResult<StudyPlan> {
+    ensure_subject(conn, subject_id)?;
+    let exam = nearest_exam_for_subject(conn, subject_id)?
+        .ok_or_else(|| "Za plan treba predstojeći ispit ili rok iz ovog predmeta.".to_string())?;
+    let today = Local::now().date_naive();
+    let exam_date = parse_date(&exam.exam_date)?;
+    let budget = daily_budget(conn)?;
+    let topics = remaining_topic_loads(conn, subject_id)?;
+    let occupied = occupied_hours(conn, subject_id)?;
+    let draft = plan::build_plan(today, exam_date, budget, &topics, &occupied)?;
+
+    conn.execute(
+        "DELETE FROM study_blocks WHERE subject_id = ?1 AND done = 0",
+        params![subject_id],
+    )
+    .map_err(to_string)?;
+
+    let now = now_stamp();
+    for block in draft.blocks {
+        conn.execute(
+            "INSERT INTO study_blocks
+             (subject_id, topic_id, exam_id, day, duration_hours, kind, done, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7)",
+            params![
+                subject_id,
+                block.topic_id,
+                exam.id,
+                block.day.format("%Y-%m-%d").to_string(),
+                block.duration_hours,
+                block.kind,
+                now
+            ],
+        )
+        .map_err(to_string)?;
+    }
+
+    Ok(StudyPlan {
+        subject_id,
+        exam: Some(exam),
+        blocks: list_study_blocks(conn, Some(subject_id))?,
+        warning: draft.warning,
+        daily_budget: budget,
+    })
+}
+
+pub fn refresh_plan_if_present(conn: &Connection, subject_id: i64) -> DbResult<()> {
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM study_blocks WHERE subject_id = ?1",
+            params![subject_id],
+            |row| row.get(0),
+        )
+        .map_err(to_string)?;
+    if count == 0 {
+        return Ok(());
+    }
+    match generate_study_plan(conn, subject_id) {
+        Ok(_) => Ok(()),
+        Err(_) => {
+            conn.execute(
+                "DELETE FROM study_blocks WHERE subject_id = ?1 AND done = 0",
+                params![subject_id],
+            )
+            .map_err(to_string)?;
+            Ok(())
+        }
+    }
+}
+
+pub fn set_study_block_done(conn: &Connection, id: i64, done: bool) -> DbResult<StudyBlock> {
+    let changed = conn
+        .execute(
+            "UPDATE study_blocks SET done = ?1 WHERE id = ?2",
+            params![if done { 1 } else { 0 }, id],
+        )
+        .map_err(to_string)?;
+    if changed == 0 {
+        return Err("Blok plana nije pronađen.".into());
+    }
+    get_study_block(conn, id)
+}
+
+pub fn topic_subject_id(conn: &Connection, topic_id: i64) -> DbResult<i64> {
+    conn.query_row(
+        "SELECT subject_id FROM topics WHERE id = ?1",
+        params![topic_id],
+        |row| row.get(0),
+    )
+    .map_err(|_| "Tema nije pronađena.".into())
+}
+
+pub fn exam_subject_id(conn: &Connection, exam_id: i64) -> DbResult<i64> {
+    conn.query_row(
+        "SELECT subject_id FROM exams WHERE id = ?1",
+        params![exam_id],
+        |row| row.get(0),
+    )
+    .map_err(|_| "Događaj nije pronađen.".into())
+}
+
+fn refresh_existing_plans(conn: &Connection) -> DbResult<()> {
+    let mut stmt = conn
+        .prepare("SELECT DISTINCT subject_id FROM study_blocks")
+        .map_err(to_string)?;
+    let ids = stmt
+        .query_map([], |row| row.get::<_, i64>(0))
+        .map_err(to_string)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(to_string)?;
+    for subject_id in ids {
+        refresh_plan_if_present(conn, subject_id)?;
+    }
+    Ok(())
+}
+
+fn list_study_blocks_for_day(conn: &Connection, day: &str) -> DbResult<Vec<StudyBlock>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT b.id, b.subject_id, s.name, b.topic_id, t.title, b.exam_id, b.day,
+                    b.duration_hours, b.kind, b.done
+             FROM study_blocks b
+             JOIN subjects s ON s.id = b.subject_id
+             LEFT JOIN topics t ON t.id = b.topic_id
+             WHERE b.day = ?1
+             ORDER BY b.id",
+        )
+        .map_err(to_string)?;
+    let rows = stmt
+        .query_map(params![day], study_block_from_row)
+        .map_err(to_string)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(to_string)?;
+    Ok(rows)
+}
+
+fn leftover_warning(
+    conn: &Connection,
+    subject_id: i64,
+    blocks: &[StudyBlock],
+) -> DbResult<Option<String>> {
+    let remaining: f64 = remaining_topic_loads(conn, subject_id)?
+        .iter()
+        .map(|topic| topic.remaining_hours)
+        .sum();
+    let scheduled: f64 = blocks
+        .iter()
+        .filter(|block| !block.done && block.kind == "ucenje")
+        .map(|block| block.duration_hours)
+        .sum();
+    let leftover = remaining - scheduled;
+    if leftover > 0.001 {
+        Ok(Some(format!(
+            "Do roka ne staje ceo preostali obim. Ostaje još {:.1} h. Povećaj dnevni budžet ili pomeri rok.",
+            leftover
+        )))
+    } else {
+        Ok(None)
+    }
+}
+
+fn nearest_exam_for_subject(conn: &Connection, subject_id: i64) -> DbResult<Option<Exam>> {
+    let today = today_iso();
+    Ok(list_exams(conn)?
+        .into_iter()
+        .find(|exam| exam.subject_id == subject_id && exam.exam_date >= today))
+}
+
+fn remaining_topic_loads(conn: &Connection, subject_id: i64) -> DbResult<Vec<TopicLoad>> {
+    let topics = list_topics(conn, Some(subject_id))?;
+    let mut loads = Vec::new();
+    for topic in topics {
+        if topic.status == "zavrseno" {
+            continue;
+        }
+        let done_hours: f64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(duration_hours), 0) FROM study_blocks
+                 WHERE topic_id = ?1 AND done = 1",
+                params![topic.id],
+                |row| row.get(0),
+            )
+            .map_err(to_string)?;
+        let remaining = (topic.estimated_hours - done_hours).max(0.0);
+        if remaining > 0.0 {
+            loads.push(TopicLoad {
+                id: topic.id,
+                remaining_hours: remaining,
+            });
+        }
+    }
+    Ok(loads)
+}
+
+fn occupied_hours(conn: &Connection, subject_id: i64) -> DbResult<HashMap<NaiveDate, f64>> {
+    let mut occupied = HashMap::new();
+    let blocks = list_study_blocks(conn, None)?;
+    for block in blocks {
+        if block.subject_id == subject_id && !block.done {
+            continue;
+        }
+        let day = parse_date(&block.day)?;
+        *occupied.entry(day).or_insert(0.0) += block.duration_hours;
+    }
+    Ok(occupied)
+}
+
+fn get_study_block(conn: &Connection, id: i64) -> DbResult<StudyBlock> {
+    conn.query_row(
+        "SELECT b.id, b.subject_id, s.name, b.topic_id, t.title, b.exam_id, b.day,
+                b.duration_hours, b.kind, b.done
+         FROM study_blocks b
+         JOIN subjects s ON s.id = b.subject_id
+         LEFT JOIN topics t ON t.id = b.topic_id
+         WHERE b.id = ?1",
+        params![id],
+        study_block_from_row,
+    )
+    .map_err(|_| "Blok plana nije pronađen.".into())
+}
+
+fn study_block_from_row(row: &Row<'_>) -> rusqlite::Result<StudyBlock> {
+    let done: i64 = row.get(9)?;
+    Ok(StudyBlock {
+        id: row.get(0)?,
+        subject_id: row.get(1)?,
+        subject_name: row.get(2)?,
+        topic_id: row.get(3)?,
+        topic_title: row.get(4)?,
+        exam_id: row.get(5)?,
+        day: row.get(6)?,
+        duration_hours: row.get(7)?,
+        kind: row.get(8)?,
+        done: done != 0,
+    })
 }
 
 fn get_subject(conn: &Connection, id: i64) -> DbResult<Subject> {
@@ -647,5 +966,62 @@ mod tests {
 
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_changes_when_exam_date_changes() {
+        let conn = open_in_memory().unwrap();
+        let subject = create_subject(&conn, sample_subject()).unwrap();
+        create_topic(
+            &conn,
+            TopicInput {
+                subject_id: subject.id,
+                title: "Limes".into(),
+                estimated_hours: 4.0,
+                status: "nije_poceto".into(),
+            },
+        )
+        .unwrap();
+        let first_date = (Local::now().date_naive() + Duration::days(10))
+            .format("%Y-%m-%d")
+            .to_string();
+        let exam = create_exam(
+            &conn,
+            ExamInput {
+                subject_id: subject.id,
+                title: "Ispit".into(),
+                kind: "ispit".into(),
+                exam_date: first_date,
+                notes: "".into(),
+                reminder_days: 3,
+            },
+        )
+        .unwrap();
+
+        let first_plan = generate_study_plan(&conn, subject.id).unwrap();
+        assert!(!first_plan.blocks.is_empty());
+        let first_last_day = first_plan.blocks.last().unwrap().day.clone();
+
+        let later_date = (Local::now().date_naive() + Duration::days(16))
+            .format("%Y-%m-%d")
+            .to_string();
+        update_exam(
+            &conn,
+            exam.id,
+            ExamInput {
+                subject_id: subject.id,
+                title: "Ispit".into(),
+                kind: "ispit".into(),
+                exam_date: later_date,
+                notes: "".into(),
+                reminder_days: 3,
+            },
+        )
+        .unwrap();
+        refresh_plan_if_present(&conn, subject.id).unwrap();
+
+        let second_plan = get_study_plan(&conn, subject.id).unwrap();
+        let second_last_day = second_plan.blocks.last().unwrap().day.clone();
+        assert_ne!(first_last_day, second_last_day);
     }
 }
