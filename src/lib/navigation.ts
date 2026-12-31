@@ -24,10 +24,10 @@ export const appRoutes: AppRoute[] = [
     path: "/",
     label: "Početna",
     title: "Početna",
-    description: "Najbliži rok i današnji plan biće ovde.",
+    description: "Najbliži rok i današnji plan.",
     emptyTitle: "Još nema pregleda",
     emptyDescription:
-      "Kad uneseš predmete i rokove, ovde će stajati najbliži ispit i današnji plan učenja.",
+      "Unesi predmet i rok. Ovde će stajati najbliži ispit, a današnji plan dolazi sa planom učenja.",
     icon: House,
   },
   {
@@ -37,7 +37,7 @@ export const appRoutes: AppRoute[] = [
     description: "Predmeti, semestar i teme.",
     emptyTitle: "Nema predmeta",
     emptyDescription:
-      "Unos, izmena i brisanje predmeta dolaze u sledećoj fazi. Podaci će ostajati na disku.",
+      "Dodaj prvi predmet. Unos, izmena i brisanje ostaju sačuvani posle restarta.",
     icon: GraduationCap,
   },
   {
@@ -47,7 +47,7 @@ export const appRoutes: AppRoute[] = [
     description: "Ispiti, kolokvijumi, projekti i rokovi.",
     emptyTitle: "Kalendar je prazan",
     emptyDescription:
-      "Ovde ćeš unositi ispite i kolokvijume. Podsetnik će biti Windows notifikacija.",
+      "Dodaj ispit, kolokvijum, projekat ili rok. Podsetnik stiže kao Windows notifikacija.",
     icon: CalendarDays,
   },
   {
