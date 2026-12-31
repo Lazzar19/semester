@@ -1,0 +1,94 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import type {
+  DashboardSummary,
+  Exam,
+  ExamInput,
+  ReminderItem,
+  Subject,
+  SubjectInput,
+  Topic,
+  TopicInput,
+} from "@/lib/types";
+
+export function isDesktopApp(): boolean {
+  return isTauri();
+}
+
+function desktopOnly(): never {
+  throw new Error(
+    "Podaci se čuvaju u Windows aplikaciji. Pokreni je komandom npm run tauri dev.",
+  );
+}
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isDesktopApp()) {
+    desktopOnly();
+  }
+  return invoke<T>(command, args);
+}
+
+export function listSubjects() {
+  return call<Subject[]>("list_subjects");
+}
+
+export function createSubject(input: SubjectInput) {
+  return call<Subject>("create_subject", { input });
+}
+
+export function updateSubject(id: number, input: SubjectInput) {
+  return call<Subject>("update_subject", { id, input });
+}
+
+export function deleteSubject(id: number) {
+  return call<void>("delete_subject", { id });
+}
+
+export function listTopics(subjectId?: number) {
+  return call<Topic[]>("list_topics", { subjectId: subjectId ?? null });
+}
+
+export function createTopic(input: TopicInput) {
+  return call<Topic>("create_topic", { input });
+}
+
+export function updateTopic(id: number, input: TopicInput) {
+  return call<Topic>("update_topic", { id, input });
+}
+
+export function deleteTopic(id: number) {
+  return call<void>("delete_topic", { id });
+}
+
+export function listExams() {
+  return call<Exam[]>("list_exams");
+}
+
+export function createExam(input: ExamInput) {
+  return call<Exam>("create_exam", { input });
+}
+
+export function updateExam(id: number, input: ExamInput) {
+  return call<Exam>("update_exam", { id, input });
+}
+
+export function deleteExam(id: number) {
+  return call<void>("delete_exam", { id });
+}
+
+export function getDashboardSummary() {
+  return call<DashboardSummary>("dashboard_summary");
+}
+
+export function listDueReminders() {
+  return call<ReminderItem[]>("list_due_reminders");
+}
+
+export function markRemindersSent(examIds: number[]) {
+  return call<void>("mark_reminders_sent", { examIds });
+}
+
+export function errorMessage(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  return "Došlo je do greške.";
+}
